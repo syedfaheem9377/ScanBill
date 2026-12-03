@@ -1,0 +1,75 @@
+workflows:
+  scanbill-android-debug:
+    name: ScanBill Shop + Admin (debug APKs)
+    max_build_duration: 60
+    instance_type: linux_x2
+    environment:
+      java: 17
+    scripts:
+      - name: Locate project
+        script: |
+          set -e
+          # Works whether the repo holds the project folder or only the source ZIP
+          if [ ! -f scanbill_rebuild/settings.gradle ]; then
+            ZIP=$(ls ScanBill_Suite*.zip | head -n1); unzip -o -q "$ZIP"
+          fi
+          test -f scanbill_rebuild/settings.gradle
+          test -f scanbill_rebuild/keystore/scanbill-debug.keystore
+      - name: Generate Gradle wrapper
+        script: |
+          cd scanbill_rebuild && gradle wrapper --gradle-version 8.7
+      - name: Build both debug APKs
+        script: |
+          set -e
+          cd scanbill_rebuild
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleDebug
+      - name: Verify APKs and print signing fingerprints
+        script: |
+          set -e
+          cd scanbill_rebuild
+          for apk in app/build/outputs/apk/debug/*.apk admin/build/outputs/apk/debug/*.apk; do
+            test -s "$apk" && echo "OK: $apk"
+            keytool -printcert -jarfile "$apk" | grep -E "SHA1|SHA256"
+          done
+    artifacts:
+      - scanbill_rebuild/app/build/outputs/apk/debug/*.apk
+      - scanbill_rebuild/admin/build/outputs/apk/debug/*.apk
+
+  scanbill-android-release:
+    name: ScanBill Shop + Admin (signed release APKs)
+    # Needs a release keystore uploaded in Codemagic: Team settings > Code signing identities > Android keystores.
+    # Name it exactly: scanbill_release. Nothing secret is stored in this repository.
+    max_build_duration: 60
+    instance_type: linux_x2
+    environment:
+      java: 17
+      android_signing:
+        - scanbill_release
+    scripts:
+      - name: Locate project
+        script: |
+          set -e
+          if [ ! -f scanbill_rebuild/settings.gradle ]; then ZIP=$(ls ScanBill_Suite*.zip | head -n1); unzip -o -q "$ZIP"; fi
+          test -f scanbill_rebuild/settings.gradle
+      - name: Generate Gradle wrapper
+        script: cd scanbill_rebuild && gradle wrapper --gradle-version 8.7
+      - name: Build unsigned release APKs
+        script: |
+          set -e
+          cd scanbill_rebuild && chmod +x gradlew && ./gradlew --no-daemon assembleRelease
+      - name: Sign release APKs with Codemagic keystore
+        script: |
+          set -e
+          cd scanbill_rebuild
+          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -n1)
+          for m in app admin; do
+            in=$(ls $m/build/outputs/apk/release/*.apk | head -n1)
+            $BT/zipalign -f -p 4 "$in" $m/build/outputs/apk/release/$m-aligned.apk
+            $BT/apksigner sign --ks "$CM_KEYSTORE_PATH" --ks-pass pass:"$CM_KEYSTORE_PASSWORD" --ks-key-alias "$CM_KEY_ALIAS" --key-pass pass:"$CM_KEY_PASSWORD" --out $m/build/outputs/apk/release/$m-release-signed.apk $m/build/outputs/apk/release/$m-aligned.apk
+            test -s $m/build/outputs/apk/release/$m-release-signed.apk && echo "OK: $m signed"
+            keytool -printcert -jarfile $m/build/outputs/apk/release/$m-release-signed.apk | grep -E "SHA1|SHA256"
+          done
+    artifacts:
+      - scanbill_rebuild/app/build/outputs/apk/release/*-signed.apk
+      - scanbill_rebuild/admin/build/outputs/apk/release/*-signed.apk
